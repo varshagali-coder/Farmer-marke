@@ -1,0 +1,141 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local Farmer Market</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f5f8f1;color:#1f2a1c}
+header{background:#2f6b2f;color:#fff;padding:12px}.farmer header{background:#5b3f27}
+nav button{background:none;color:#fff;border:1px solid #ffffff66;margin:4px 4px 0 0}
+main{max-width:960px;margin:auto;padding:12px}
+input,select,textarea,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #b9c6b0;margin:4px 0}
+input,select,textarea{width:100%;background:#fff;color:inherit}
+button{background:#2f6b2f;color:#fff;cursor:pointer}button:disabled{opacity:.5}.alt{background:#a4571f}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.card{background:#fff;border:1px solid #dde5d5;border-radius:14px;padding:12px;overflow-wrap:anywhere}
+.farmer .card{border-left:6px solid #a4571f}
+.card img{width:100%;height:170px;object-fit:cover;border-radius:10px}
+a{color:#2f6b2f}#msg{position:fixed;bottom:10px;left:10px;right:10px;padding:12px;border-radius:8px;background:#1f2a1c;color:#fff;display:none;z-index:9}
+dialog{width:min(92vw,460px);border:0;border-radius:14px}
+</style></head><body>
+<header><b>🌾 Local Farmer Market</b><nav id="nav"></nav></header><main id="app">Loading…</main><dialog id="box"></dialog><div id="msg" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// CHANGE ONLY THESE TWO LINES (keep the quote marks)
+const URL_ = 'PASTE_PROJECT_URL';
+const KEY_ = 'PASTE_PUBLISHABLE_KEY';
+
+const $=s=>document.querySelector(s), app=$('#app'), box=$('#box');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const CATS=['Vegetables','Fruits','Grains','Pulses','Spices','Other'], STATS=['In Stock','Limited Stock','Low Stock','Sold Out'];
+let db, me=null, timer;
+function say(t){const m=$('#msg');m.textContent=t;m.style.display='block';clearTimeout(timer);timer=setTimeout(()=>m.style.display='none',5000)}
+function ok(r){if(r.error)throw r.error;return r.data}
+async function run(f){try{await f()}catch(e){say(e.message||'Something went wrong')}}
+const opts=(a,v)=>a.map(x=>`<option ${x===v?'selected':''}>${x}</option>`).join('');
+const field=(n,label,type='text',v='')=>`<label>${label}<input name="${n}" type="${type}" value="${esc(v)}" required></label>`;
+const phoneField=v=>`<label>Mobile number (10 digits)<input name="phone" type="tel" pattern="[6-9][0-9]{9}" value="${esc(v)}" required></label>`;
+// attach a submit handler that blocks double taps
+function onForm(sel,f){const el=$(sel);el.onsubmit=async e=>{e.preventDefault();const b=el.querySelector('button');b.disabled=true;await run(()=>f(Object.fromEntries(new FormData(el))));b.disabled=false}}
+function onTap(attr,f){app.querySelectorAll('['+attr+']').forEach(b=>b.onclick=()=>run(()=>f(b.getAttribute(attr))))}
+
+function auth(reg){
+ document.body.className='';$('#nav').innerHTML='';
+ app.innerHTML=`<form id="f" class="card"><h2>${reg?'Create account':'Log in'}</h2>
+ ${reg?field('full_name','Full name')+`<label>I am a<select name="role"><option value="customer">Customer</option><option value="farmer">Farmer</option></select></label>`+field('village','Village or town')+phoneField(''):''}
+ ${field('email','Email','email')}<label>Password<input name="password" type="password" ${reg?'minlength="8"':''} required></label>
+ <button>${reg?'Register':'Log in'}</button></form>
+ <button id="swap">${reg?'I already have an account':'Register'}</button> ${reg?'':'<button id="forgot" class="alt">Forgot password</button>'}`;
+ $('#swap').onclick=()=>auth(!reg);
+ if(!reg)$('#forgot').onclick=()=>run(async()=>{const email=$('[name=email]').value;if(!email)return say('Type your email first');
+  ok(await db.auth.resetPasswordForEmail(email,{redirectTo:location.origin}));say('Check your email for the reset link')});
+ onForm('#f',async d=>{
+  const {email,password,...info}=d;
+  if(reg){const r=ok(await db.auth.signUp({email,password,options:{data:info}}));if(!r.session)return say('Check your email to confirm, then log in')}
+  else ok(await db.auth.signInWithPassword({email,password}));
+  await start()});
+}
+async function start(){
+ const s=ok(await db.auth.getSession()).session;
+ if(!s)return auth(false);
+ me=ok(await db.from('fm_profiles').select('*').eq('id',s.user.id).maybeSingle());
+ if(!me){await db.auth.signOut();auth(true);return say('No market profile for this account. Register with a new email.')}
+ document.body.className=me.role;
+ const pages=me.role==='farmer'?[['Dashboard',dash],['Add crop',()=>cropForm()],['My listings',mine],['Received enquiries',enquiries],['Browse',browse],['Profile',profile]]:[['Home',browse],['My enquiries',enquiries],['Profile',profile]];
+ $('#nav').innerHTML=pages.map((p,i)=>`<button data-i="${i}">${p[0]}</button>`).join('')+'<button id="out">Log out</button>';
+ $('#nav').querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>run(pages[b.dataset.i][1]));
+ $('#out').onclick=async()=>{await db.auth.signOut();me=null;auth(false)};
+ await run(pages[0][1]);
+}
+async function getCrops(){return ok(await db.from('fm_crops').select('*, farmer:fm_profiles(full_name,village,phone)').order('created_at',{ascending:false}))}
+const cardTop=c=>`${c.image_url?`<img src="${esc(c.image_url)}" alt="${esc(c.name)}">`:''}<h3>${esc(c.name)}</h3><p>${esc(c.category)} | <b>${c.status}</b><br>₹${c.price}/kg, ${c.quantity} kg available</p>`;
+async function browse(){
+ const all=await getCrops();
+ app.innerHTML=`<h2>Welcome, ${esc(me.full_name)}</h2><input id="q" placeholder="Search crop name"><select id="cat"><option value="">All categories</option>${opts(CATS)}</select><input id="v" placeholder="Village or town">
+ <select id="sort"><option value="new">Latest first</option><option value="near">Near me first</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option></select><p id="n"></p><div class="grid" id="list"></div>`;
+ const draw=()=>{
+  const q=$('#q').value.toLowerCase(),v=$('#v').value.toLowerCase(),cat=$('#cat').value,sort=$('#sort').value;
+  const near=c=>c.farmer.village.toLowerCase()===me.village.toLowerCase()?0:1;
+  const r=all.filter(c=>c.name.toLowerCase().includes(q)&&c.farmer.village.toLowerCase().includes(v)&&(!cat||c.category===cat));
+  if(sort==='near')r.sort((a,b)=>near(a)-near(b));if(sort==='low')r.sort((a,b)=>a.price-b.price);if(sort==='high')r.sort((a,b)=>b.price-a.price);
+  $('#n').textContent=r.length+' crops found';
+  $('#list').innerHTML=r.map(c=>`<div class="card">${cardTop(c)}<p>${esc(c.farmer.full_name)}, ${esc(c.farmer.village)}</p><button data-view="${c.id}">View details</button> <a href="tel:+91${esc(c.farmer.phone)}">Contact farmer</a>
+  ${me.role==='customer'?`<button class="alt" data-ask="${c.id}" ${c.status==='Sold Out'?'disabled':''}>Send enquiry</button>`:''}</div>`).join('')||'<p>No crops yet. Try another search.</p>';
+  onTap('data-view',id=>detail(all.find(c=>c.id===id)));onTap('data-ask',id=>ask(all.find(c=>c.id===id)));
+ };
+ ['q','cat','v','sort'].forEach(i=>$('#'+i).oninput=draw);draw();
+}
+function detail(c){
+ box.innerHTML=`<div class="card">${cardTop(c)}<p>${esc(c.description)}</p><p>${esc(c.farmer.full_name)}, ${esc(c.farmer.village)}<br><a href="tel:+91${esc(c.farmer.phone)}">${esc(c.farmer.phone)}</a></p>
+ ${me.role==='customer'&&c.status!=='Sold Out'?'<button id="ask">Send enquiry</button> ':''}<button id="x" class="alt">Close</button></div>`;
+ box.showModal();$('#x').onclick=()=>box.close();if($('#ask'))$('#ask').onclick=()=>{box.close();ask(c)};
+}
+function ask(c){
+ box.innerHTML=`<form id="a"><h3>${esc(c.name)} from ${esc(c.farmer.full_name)}</h3>${field('quantity','Quantity needed (kg)','number')}<label>Message<textarea name="message" required></textarea></label><button>Submit enquiry</button></form><button id="x" class="alt">Cancel</button>`;
+ box.showModal();$('#x').onclick=()=>box.close();$('[name=quantity]').min='0.1';$('[name=quantity]').step='any';
+ onForm('#a',async d=>{ok(await db.from('fm_enquiries').insert({crop_id:c.id,...d}));box.close();say('Enquiry sent')});
+}
+async function enquiries(){
+ const f=me.role==='farmer';
+ const rows=ok(await db.from('fm_enquiries').select('*, farmer:fm_profiles!farmer_id(full_name,phone), customer:fm_profiles!customer_id(full_name,phone,village)').eq(f?'farmer_id':'customer_id',me.id).order('created_at',{ascending:false}));
+ const card=e=>{const p=f?e.customer:e.farmer;return `<div class="card"><h3>${esc(e.crop_name)}, ${e.quantity} kg</h3><p>${esc(p?.full_name)} ${f?', '+esc(p?.village):''}<br><a href="tel:+91${esc(p?.phone)}">Call ${esc(p?.phone)}</a></p><p>${esc(e.message)}</p><p>${new Date(e.created_at).toLocaleString('en-IN')}<br><b>${e.status}</b></p><p>Reply: ${esc(e.response||'None yet')}</p>
+ ${f?(e.status==='Completed'?'':`<textarea id="r${e.id}" placeholder="Your reply"></textarea><button data-reply="${e.id}">Respond</button> <button class="alt" data-done="${e.id}">Mark completed</button>`):`<button class="alt" data-del="${e.id}">Delete enquiry</button>`}</div>`};
+ const group=(t,l)=>`<h2>${t} (${l.length})</h2><div class="grid">${l.map(card).join('')||'<p>Nothing here yet.</p>'}</div>`;
+ app.innerHTML=group('Active enquiries',rows.filter(e=>e.status!=='Completed'))+group('Completed',rows.filter(e=>e.status==='Completed'));
+ const change=async(id,v)=>{ok(await db.from('fm_enquiries').update({...v,updated_at:new Date().toISOString()}).eq('id',id));say('Saved');await enquiries()};
+ onTap('data-reply',async id=>{const t=document.getElementById('r'+id).value.trim();if(!t)return say('Write a reply first');await change(id,{response:t,status:'Responded'})});
+ onTap('data-done',id=>change(id,{status:'Completed'}));
+ onTap('data-del',async id=>{if(!confirm('Delete this enquiry?'))return;ok(await db.from('fm_enquiries').delete().eq('id',id));await enquiries()});
+}
+async function dash(){
+ const c=ok(await db.from('fm_crops').select('status').eq('farmer_id',me.id)),e=ok(await db.from('fm_enquiries').select('status').eq('farmer_id',me.id));
+ const n=(t,v)=>`<div class="card"><h2>${v}</h2>${t}</div>`;
+ app.innerHTML=`<h2>Welcome, ${esc(me.full_name)}</h2><p>${esc(me.village)}</p><div class="grid">${n('Active listings',c.filter(x=>x.status!=='Sold Out').length)}${n('Total enquiries',e.length)}${n('Pending',e.filter(x=>x.status==='Pending').length)}${n('Completed',e.filter(x=>x.status==='Completed').length)}</div>
+ <button id="qa">Quick add crop</button> <button id="ml">My listings</button> <button id="re">Received enquiries</button>`;
+ $('#qa').onclick=()=>cropForm();$('#ml').onclick=()=>run(mine);$('#re').onclick=()=>run(enquiries);
+}
+async function mine(){
+ const list=(await getCrops()).filter(c=>c.farmer_id===me.id);
+ app.innerHTML=`<h2>My listings</h2><div class="grid">${list.map(c=>`<div class="card">${cardTop(c)}<button data-edit="${c.id}">Edit</button> <button class="alt" data-del="${c.id}">Delete</button></div>`).join('')||'<p>No listings yet. Tap Add crop.</p>'}</div>`;
+ onTap('data-edit',id=>cropForm(list.find(c=>c.id===id)));
+ onTap('data-del',async id=>{if(!confirm('Delete this crop?'))return;ok(await db.from('fm_crops').delete().eq('id',id));await mine()});
+}
+function cropForm(c={}){
+ app.innerHTML=`<form id="c" class="card"><h2>${c.id?'Edit crop':'Add new crop'}</h2>${field('name','Crop name','text',c.name)}<label>Category<select name="category">${opts(CATS,c.category)}</select></label>
+ <label>Photo (JPG, PNG or WebP, under 2 MB)<input id="ph" type="file" accept="image/jpeg,image/png,image/webp" ${c.id?'':'required'}></label><img id="pv" src="${esc(c.image_url)}" alt="" ${c.image_url?'':'hidden'}>
+ <label>Description<textarea name="description" required>${esc(c.description)}</textarea></label>${field('price','Price per kg (₹)','number',c.price)}${field('quantity','Quantity (kg)','number',c.quantity)}
+ <label>Status<select name="status">${opts(STATS,c.status)}</select></label><button>Save crop</button></form>`;
+ $('[name=price]').step=$('[name=quantity]').step='any';$('[name=price]').min='0.1';$('[name=quantity]').min='0';
+ let file;
+ $('#ph').onchange=e=>{file=e.target.files[0];if(file&&file.size>2097152){e.target.value='';file=null;return say('Photo is over 2 MB. Choose a smaller one or a screenshot of it.')}if(file){$('#pv').src=URL.createObjectURL(file);$('#pv').hidden=false}};
+ onForm('#c',async d=>{
+  if(file){const path=me.id+'/'+Date.now()+'.'+file.type.split('/')[1];ok(await db.storage.from('fm-crops').upload(path,file));d.image_url=db.storage.from('fm-crops').getPublicUrl(path).data.publicUrl}
+  ok(c.id?await db.from('fm_crops').update(d).eq('id',c.id):await db.from('fm_crops').insert(d));say('Crop saved');await mine()});
+}
+function profile(){
+ app.innerHTML=`<form id="p" class="card"><h2>Profile (${me.role})</h2>${field('full_name','Full name','text',me.full_name)}${field('village','Village or town','text',me.village)}${phoneField(me.phone)}<button>Save profile</button></form>`;
+ onForm('#p',async d=>{ok(await db.from('fm_profiles').update(d).eq('id',me.id));Object.assign(me,d);say('Profile saved')});
+}
+run(async()=>{
+ if(URL_.startsWith('PASTE')||KEY_.startsWith('PASTE'))return app.textContent='Setup needed: paste your Project URL and publishable key into index.html.';
+ db=supabase.createClient(URL_,KEY_);
+ db.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY')setTimeout(()=>{const p=prompt('New password (8+ characters)');if(p)run(async()=>{ok(await db.auth.updateUser({password:p}));say('Password changed')})},500)});
+ await start();
+});
+</script></body></html>
